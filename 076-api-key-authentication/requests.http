@@ -1,0 +1,36 @@
+@host = http://localhost:5000
+@apiKey = cc_live_replace_with_minted_key
+
+### 1. Mint a scoped API key (plaintext returned once)
+POST {{host}}/v1/keys
+Content-Type: application/json
+
+{
+  "tenantId": "t_corp_88",
+  "name": "checkout-webhook-worker",
+  "scopes": ["orders:read", "transactions:create"]
+}
+
+### 2. Scenario 1: Malformed CRC32 Checksum (401 Unauthorized without DB/Redis lookup)
+POST {{host}}/v1/transactions
+X-Api-Key: cc_live_8F3kLm9Q2wZx7vP4bN1cA6eT5yU0iO9r_9999
+Content-Type: application/json
+
+{
+  "amount": 100.0,
+  "currency": "USD"
+}
+
+### 3. Scenario 2: Read orders with valid OrdersRead scope (200 OK)
+GET {{host}}/v1/orders
+X-Api-Key: {{apiKey}}
+
+### 4. Scenario 3: Create transaction via Authorization: Bearer <key> (201 Created)
+POST {{host}}/v1/transactions
+Authorization: Bearer {{apiKey}}
+Content-Type: application/json
+
+{
+  "amount": 250.0,
+  "currency": "USD"
+}

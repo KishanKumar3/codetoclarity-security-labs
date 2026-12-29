@@ -1,0 +1,176 @@
+name: Verify Companion Labs
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      subfolder:
+        description: "Subfolder to verify (e.g. 086-mastering-span-memory-csharp) or 'all'"
+        required: false
+        default: "all"
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      subfolders: ${{ steps.find.outputs.subfolders }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect target subfolders
+        id: find
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.subfolder }}" != "all" ] && [ -n "${{ inputs.subfolder }}" ]; then
+            dirs="${{ inputs.subfolder }}"
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            dirs=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" | grep -E '^[0-9]{3}-' | cut -d/ -f1 | sort -u || true)
+          else
+            dirs=$(find . -maxdepth 1 -type d -regex './[0-9][0-9][0-9]-.*' -printf '%f\n' | sort)
+          fi
+
+          # Filter out deleted directories
+          existing=""
+          for d in $dirs; do
+            if [ -d "$d" ]; then
+              existing="$existing $d"
+            fi
+          done
+
+          json=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' $existing)
+          echo "subfolders=$json" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: detect
+    if: ${{ needs.detect.outputs.subfolders != '[]' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        subfolder: ${{ fromJson(needs.detect.outputs.subfolders) }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            9.0.x
+            10.0.x
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Execute verification commands and capture ANSI logs
+        id: run_lab
+        shell: bash
+        env:
+          TERM: xterm-256color
+          COLUMNS: "100"
+          FORCE_COLOR: "1"
+          CLICOLOR_FORCE: "1"
+          DOTNET_NOLOGO: "1"
+          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+          MSBUILDTERMINALLOGGER: "off"
+        run: |
+          mkdir -p _terminal_logs
+          sub="${{ matrix.subfolder }}"
+          overall_exit=0
+
+          run_and_capture() {
+            local label="$1"
+            local prompt="$2"
+            local cmd="$3"
+            local log_file="$PWD/_terminal_logs/${sub}__${label}.log"
+            local meta_file="$PWD/_terminal_logs/${sub}__${label}.meta.json"
+
+            echo "=== [$sub :: $label] $prompt ==="
+            set +e
+            (cd "$sub" && script -q -e -c "$cmd" "$log_file")
+            local rc=$?
+            set -e
+
+            python3 - "$meta_file" "$sub" "$label" "$prompt" "$rc" << 'PYEOF'
+          import json, sys
+          meta_path, sub, label, prompt, rc = sys.argv[1:6]
+          with open(meta_path, "w", encoding="utf-8") as f:
+              json.dump({
+                  "subfolder": sub,
+                  "label": label,
+                  "prompt": prompt,
+                  "exitCode": int(rc),
+              }, f, indent=2)
+          PYEOF
+
+            if [ "$rc" -ne 0 ]; then
+              overall_exit=$rc
+            fi
+          }
+
+          if [ -f "$sub/.verify/commands.txt" ]; then
+            mapfile -t cmd_lines < "$sub/.verify/commands.txt"
+            for entry in "${cmd_lines[@]}"; do
+              [ -z "$entry" ] && continue
+              case "$entry" in \#*) continue ;; esac
+              IFS='|' read -r label prompt cmd <<< "$entry"
+              [ -z "$label" ] && continue
+              run_and_capture "$label" "$prompt" "$cmd"
+            done
+          elif ls "$sub"/*.sln "$sub"/*.slnx "$sub"/src/*/*.csproj >/dev/null 2>&1; then
+            run_and_capture "build" "dotnet build --nologo" "dotnet build --nologo"
+            if ls "$sub"/tests/*/*.csproj >/dev/null 2>&1; then
+              run_and_capture "tests" "dotnet test --nologo" "dotnet test --nologo"
+            fi
+          elif [ -f "$sub/compose.yaml" ] || [ -f "$sub/docker-compose.yml" ]; then
+            run_and_capture "compose-config" "docker compose config -q" "docker compose config -q"
+          elif [ -f "$sub/package.json" ]; then
+            run_and_capture "npm-test" "npm ci && npm test" "npm ci && npm test"
+          elif [ -f "$sub/requirements.txt" ] || [ -f "$sub/pyproject.toml" ]; then
+            run_and_capture "pytest" "pytest" "pytest"
+          else
+            echo "No verification manifest or recognized project files in $sub"
+          fi
+
+          if [ -f "$sub/compose.yaml" ] || [ -f "$sub/docker-compose.yml" ]; then
+            (cd "$sub" && docker compose down -v >/dev/null 2>&1 || true)
+          fi
+
+          exit "$overall_exit"
+
+      - name: Emit lossless ANSI bundle to run log
+        if: always()
+        shell: python3 {0}
+        run: |
+          import base64, io, pathlib, tarfile
+          log_dir = pathlib.Path("_terminal_logs")
+          if log_dir.is_dir():
+              buf = io.BytesIO()
+              with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                  for p in sorted(log_dir.iterdir()):
+                      if p.is_file():
+                          tar.add(p, arcname=p.name)
+              b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+              print("===CTC_TERMINAL_BUNDLE_BEGIN===")
+              for i in range(0, len(b64), 100):
+                  print(b64[i:i+100])
+              print("===CTC_TERMINAL_BUNDLE_END===")
+
+      - name: Upload captured ANSI terminal logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terminal-logs-${{ matrix.subfolder }}
+          path: _terminal_logs/
+          if-no-files-found: ignore
+          retention-days: 14

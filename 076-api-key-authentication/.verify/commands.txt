@@ -1,0 +1,5 @@
+infra-up|docker compose up -d --wait|docker compose up -d --wait
+build|dotnet build -c Release --nologo|dotnet build -c Release --nologo
+tests|dotnet test -c Release --no-build --nologo|dotnet test -c Release --no-build --nologo
+timing-benchmark|dotnet run --project src/CodeToClarity.ApiKeyAuth.Benchmarks -c Release --no-build -- --summary|dotnet run --project src/CodeToClarity.ApiKeyAuth.Benchmarks -c Release --no-build -- --summary
+e2e-verify|dotnet run --project src/CodeToClarity.ApiKeyAuth -c Release --no-build -- --e2e|dotnet run --project src/CodeToClarity.ApiKeyAuth -c Release --no-build -- --e2e

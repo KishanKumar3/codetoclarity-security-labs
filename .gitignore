@@ -1,0 +1,10 @@
+bin/
+obj/
+.vs/
+.vscode/
+*.user
+*.suo
+.env
+BenchmarkDotNet.Artifacts/
+_terminal_logs/
+.DS_Store
