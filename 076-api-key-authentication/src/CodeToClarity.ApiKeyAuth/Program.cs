@@ -14,6 +14,11 @@ using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
 
+if (args.Contains("--e2e"))
+{
+    builder.Logging.ClearProviders();
+}
+
 string postgresConn = builder.Configuration.GetConnectionString("PostgresDatabase")
     ?? "Host=localhost;Port=5432;Database=codetoclarity_apikeys;Username=postgres;Password=postgres";
 string redisConn = builder.Configuration.GetConnectionString("Redis") ?? "localhost:6379";
